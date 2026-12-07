@@ -1,0 +1,89 @@
+plugins {
+	id 'java'
+}
+
+repositories {
+	mavenLocal()
+	maven {
+		url = 'https://repo.runelite.net'
+		content {
+			includeGroupByRegex("net\\.runelite.*")
+		}
+	}
+	mavenCentral()
+}
+
+// Pinned: the renderer in com.farview.gpu is a copy of RuneLite's GPU plugin from this exact release
+def runeLiteVersion = '1.13.9'
+def pluginMainClass = 'com.farview.FarViewPluginTest'
+
+sourceSets {
+	// Offline tool that reads the game cache and bakes the world terrain file the plugin draws
+	tools {
+		java.srcDir 'src/tools/java'
+	}
+}
+
+dependencies {
+	compileOnly group: 'net.runelite', name:'client', version: runeLiteVersion
+
+	compileOnly 'org.projectlombok:lombok:1.18.30'
+	annotationProcessor 'org.projectlombok:lombok:1.18.30'
+
+	testImplementation 'junit:junit:4.12'
+	testImplementation group: 'net.runelite', name:'client', version: runeLiteVersion
+	testImplementation group: 'net.runelite', name:'jshell', version: runeLiteVersion
+
+	toolsImplementation group: 'net.runelite', name:'cache', version: runeLiteVersion
+	toolsCompileOnly 'org.projectlombok:lombok:1.18.30'
+	toolsAnnotationProcessor 'org.projectlombok:lombok:1.18.30'
+}
+
+group = 'com.farview'
+
+tasks.withType(JavaCompile).configureEach {
+	options.encoding = 'UTF-8'
+	options.release.set(11)
+}
+
+// The dev client gets its own home folder so it never shares settings or plugins (like 117 HD)
+// with the normal RuneLite install. setupDevHome fills it with what it needs from the real one.
+def devHome = file("${projectDir}/../dev-home")
+
+tasks.register('setupDevHome', Exec) {
+	def home = System.getProperty('user.home')
+	commandLine 'sh', '-c', """
+		mkdir -p '${devHome}/.runelite'
+		[ -d '${devHome}/.runelite/jagexcache' ] || cp -R '${home}/.runelite/jagexcache' '${devHome}/.runelite/'
+		[ -e '${devHome}/.runelite/far-view' ] || ln -s '${home}/.runelite/far-view' '${devHome}/.runelite/far-view'
+		[ -f '${home}/.runelite/credentials.properties' ] && cp '${home}/.runelite/credentials.properties' '${devHome}/.runelite/'
+		true
+	"""
+}
+
+tasks.register('run', JavaExec) {
+	dependsOn 'setupDevHome'
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = pluginMainClass
+
+	jvmArgs "-ea", "-Duser.home=${devHome}"
+	args "--developer-mode", "--debug"
+}
+
+// ./gradlew bakeTerrain  -> writes ~/.runelite/far-view/terrain.bin from the local game cache
+tasks.register('bakeTerrain', JavaExec) {
+	classpath = sourceSets.tools.runtimeClasspath
+	mainClass = 'com.farview.tools.TerrainBaker'
+	maxHeapSize = '4g'
+	def home = System.getProperty('user.home')
+	args "${home}/.runelite/jagexcache/oldschool/LIVE", "${home}/.runelite/far-view/terrain.bin"
+}
+
+// ./gradlew previewTerrain -Parea="2700,3300,3400,4000" -Pout=/path/preview.png  -> top-down check of the baked file
+tasks.register('previewTerrain', JavaExec) {
+	classpath = sourceSets.tools.runtimeClasspath
+	mainClass = 'com.farview.tools.TerrainPreview'
+	def home = System.getProperty('user.home')
+	def area = (project.findProperty('area') ?: '2700,3300,3400,4000').split(',')
+	args(["${home}/.runelite/far-view/terrain.bin", project.findProperty('out') ?: "${home}/.runelite/far-view/preview.png"] + area.toList())
+}
